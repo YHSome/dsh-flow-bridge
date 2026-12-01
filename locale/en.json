@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Flow bridge",
+    "description": "Adds a Flows page: the agent publishes the business flow it is coding, and you watch it live in Harness."
+  }
+}
