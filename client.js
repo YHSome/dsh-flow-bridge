@@ -65,8 +65,6 @@ window.__ModuleLoader__.load({
         panelGraph: '图纸属性',
         hidePanel: '收起属性栏',
         showPanel: '展开属性栏',
-        fullscreen: '铺满窗口（隐藏对话输入框）',
-        exitFullscreen: '退出铺满（Esc）',
         collapseHeader: '收起顶栏',
         expandHeader: '展开顶栏',
         name: '名称',
@@ -134,8 +132,6 @@ window.__ModuleLoader__.load({
         panelGraph: 'Diagram',
         hidePanel: 'Hide inspector',
         showPanel: 'Show inspector',
-        fullscreen: 'Fill the window (hides the composer)',
-        exitFullscreen: 'Exit fill (Esc)',
         collapseHeader: 'Collapse toolbar',
         expandHeader: 'Expand toolbar',
         name: 'Name',
@@ -384,7 +380,6 @@ window.__ModuleLoader__.load({
 .fb-zoom-value{min-width:36px;text-align:center;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .fb-state{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;padding:0 2px}
 .fb-state.pending{color:var(--dsw-alias-state-warn-primary)}
-.fb-root--full{position:fixed;inset:0;z-index:50;box-shadow:0 0 0 1px var(--dsw-alias-border-l1)}
 .fb-head--mini{min-height:22px;padding:2px 8px;gap:6px}
 .fb-mini{flex:1;display:flex;align-items:center;gap:8px;min-width:0;height:18px;padding:0 4px;border:none;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:11px;font-family:inherit;cursor:pointer;text-align:left}
 .fb-mini:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
@@ -720,7 +715,6 @@ window.__ModuleLoader__.load({
           })
           const [splitActive, setSplitActive] = useState(false)
           const [headOpen, setHeadOpen] = useState(() => readPref('head', true) !== false)
-          const [fullscreen, setFullscreen] = useState(() => readPref('fullscreen', true) !== false)
 
           const panelWidthRef = useRef(panelWidth)
           panelWidthRef.current = panelWidth
@@ -752,17 +746,6 @@ window.__ModuleLoader__.load({
               event?.currentTarget?.releasePointerCapture?.(event.pointerId)
             } catch {}
           }
-
-          useEffect(() => {
-            if (!fullscreen) return
-            const onKey = (event) => {
-              if (event.key !== 'Escape') return
-              setFullscreen(false)
-              writePref('fullscreen', false)
-            }
-            window.addEventListener('keydown', onKey)
-            return () => window.removeEventListener('keydown', onKey)
-          }, [fullscreen])
 
           const canvasRef = useRef(null)
           const dragRef = useRef(null)
@@ -1210,25 +1193,11 @@ window.__ModuleLoader__.load({
             .filter(Boolean)
             .join(' · ')
 
-          const toggleFull = () => {
-            const next = !fullscreen
-            setFullscreen(next)
-            writePref('fullscreen', next)
-          }
           const toggleHead = () => {
             const next = !headOpen
             setHeadOpen(next)
             writePref('head', next)
           }
-          const fullButton = h(
-            'button',
-            {
-              className: 'fb-btn',
-              title: fullscreen ? t('exitFullscreen') : t('fullscreen'),
-              onClick: toggleFull,
-            },
-            fullscreen ? '✕' : '⛶',
-          )
 
           const header = headOpen
             ? h(
@@ -1275,7 +1244,6 @@ window.__ModuleLoader__.load({
                     panelOpen ? '▤' : '◫',
                   ),
                   h('button', { className: 'fb-btn', title: t('collapseHeader'), onClick: toggleHead }, '▴'),
-                  fullButton,
                 ),
               )
             : h(
@@ -1288,7 +1256,6 @@ window.__ModuleLoader__.load({
                   meta ? h('span', { className: 'fb-mini-meta' }, meta) : null,
                   h('span', { className: 'fb-mini-caret' }, '▾'),
                 ),
-                fullButton,
               )
 
           const chips =
@@ -1323,7 +1290,7 @@ window.__ModuleLoader__.load({
           if (!editing) {
             return h(
               'div',
-              { className: fullscreen ? 'fb-root fb-root--full' : 'fb-root' },
+              { className: 'fb-root' },
               h('style', null, CSS),
               header,
               chips,
@@ -1491,7 +1458,7 @@ window.__ModuleLoader__.load({
 
           return h(
             'div',
-            { className: fullscreen ? 'fb-root fb-root--full' : 'fb-root' },
+            { className: 'fb-root' },
             h('style', null, CSS),
             header,
             chips,
