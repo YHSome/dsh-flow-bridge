@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-label="Flow bridge">
+  <title>Flow bridge</title>
+  <g fill="none" stroke="#14558F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="3" width="8" height="5.2" rx="1.6" fill="#EAF3FA"/>
+    <rect x="2.5" y="15.8" width="8" height="5.2" rx="1.6" fill="#EAF3FA"/>
+    <rect x="13.5" y="9.4" width="8" height="5.2" rx="1.6" fill="#EAF3FA"/>
+    <path d="M10.5 5.6h1.3a1.4 1.4 0 0 1 1.4 1.4v4.1"/>
+    <path d="M10.5 18.4h1.3a1.4 1.4 0 0 0 1.4-1.4v-4.1"/>
+  </g>
+</svg>
