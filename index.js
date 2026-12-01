@@ -157,52 +157,182 @@ function normalizeGraph(args) {
   }
 }
 
-/* ---------------- 带行号的文本视图 ---------------- */
+/* ---------------- 桥语言骨架（流程图 → Python 中文方言） ---------------- */
 
-function flowLines(graph) {
+/**
+ * 照「流程图转桥」的生成器规则，把图铺成桥语言骨架：
+ *   开始/结束 → 注释；处理 → 待办占位；判断 → 如果/否则如果/否则；
+ *   循环 → 当 …；函数 → 定义 …；待做 → TODO + 通过；返回 → 返回；
+ *   被走到多次（汇合点/循环头）的节点挂「标记」，后到的分支用「跳转到」。
+ * 同时给出「节点/连线 → 第几行」的映射，供 diff 报「变更在第 x–y 行」。
+ */
+function buildBridge(graph) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
   const edges = Array.isArray(graph?.edges) ? graph.edges : []
-  const lines = [`# ${graph?.title || '业务流程'}`]
-  if (graph?.summary) lines.push(`# ${graph.summary}`)
-  for (const node of nodes) {
-    const parts = [KIND_LABEL[node.kind] ?? '处理', node.id, `「${node.label}」`]
-    if (node.group) parts.push(`[${node.group}]`)
-    if (node.detail) parts.push(`— ${node.detail}`)
-    lines.push(`节点 ${parts.join(' ')}`)
-  }
+  const byId = new Map(nodes.map((node) => [node.id, node]))
+  const out = new Map(nodes.map((node) => [node.id, []]))
   for (const edge of edges) {
-    const parts = [`${edge.from} -> ${edge.to}`]
-    if (edge.label) parts.push(`条件「${edge.label}」`)
-    parts.push(`(${EDGE_LABEL[edge.kind] ?? '顺序'})`)
-    lines.push(`连线 ${parts.join(' ')}`)
+    if (byId.has(edge.from) && byId.has(edge.to)) out.get(edge.from).push(edge)
   }
-  return lines
-}
 
-function lineIndex(graph) {
-  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
-  const edges = Array.isArray(graph?.edges) ? graph.edges : []
-  const header = graph?.summary ? 2 : 1
-  const nodeLines = new Map()
-  nodes.forEach((node, index) => nodeLines.set(node.id, header + index + 1))
-  const edgeLines = new Map()
-  edges.forEach((edge, index) => edgeLines.set(`${edge.from}>${edge.to}`, header + nodes.length + index + 1))
-  return { nodeLines, edgeLines, total: header + nodes.length + edges.length }
+  const lines = []
+  const lineOf = new Map()
+  const edgeLine = new Map()
+  const keyOf = (edge) => `${edge.from}>${edge.to}`
+
+  // 有限深度统计访问次数：>1 的节点需要「标记」
+  const visits = new Map()
+  const walk = (id, depth) => {
+    if (depth > 30) return
+    const seen = (visits.get(id) ?? 0) + 1
+    visits.set(id, seen)
+    if (seen > 2) return
+    for (const edge of out.get(id) ?? []) walk(edge.to, depth + 1)
+  }
+  for (const node of nodes) if (!visits.has(node.id)) walk(node.id, 0)
+
+  const labelOf = new Map()
+  let labelSeq = 0
+  const labelFor = (id) => {
+    if (!labelOf.has(id)) labelOf.set(id, `步骤_${++labelSeq}`)
+    return labelOf.get(id)
+  }
+
+  const push = (text, nodeId, edgeKey) => {
+    lines.push(text)
+    const line = lines.length
+    if (nodeId && !lineOf.has(nodeId)) lineOf.set(nodeId, line)
+    if (edgeKey) edgeLine.set(edgeKey, line)
+    return line
+  }
+
+  const emitted = new Set()
+
+  const emit = (id, depth, parentEdge) => {
+    const node = byId.get(id)
+    if (!node) return
+    const pad = '    '.repeat(depth)
+    const edgeKey = parentEdge ? keyOf(parentEdge) : undefined
+
+    if (emitted.has(id)) {
+      push(`${pad}跳转到 ${labelFor(id)}`, null, edgeKey)
+      return
+    }
+    emitted.add(id)
+
+    if ((visits.get(id) ?? 0) > 1) push(`${pad}标记 ${labelFor(id)}`, id, edgeKey)
+    else if (edgeKey) {
+      // 单出边：把这根线记在节点自己那行上
+      const probe = lines.length + 1
+      edgeLine.set(edgeKey, probe)
+    }
+
+    if (depth > 12) {
+      push(`${pad}# 层级太深先收口：${node.label}`, id)
+      return
+    }
+
+    switch (node.kind) {
+      case 'end':
+        push(`${pad}# 结束：${node.label}`, id)
+        return
+      case 'return':
+        push(`${pad}返回`, id, edgeKey)
+        return
+      case 'todo':
+        push(`${pad}# TODO 待实现：${node.label}`, id, edgeKey)
+        if (node.detail) push(`${pad}#   ${node.detail}`)
+        push(`${pad}通过`)
+        return
+      case 'input':
+        push(`${pad}值_${node.id} = 输入("${node.label}")`, id, edgeKey)
+        break
+      case 'output':
+        push(`${pad}输出("${node.label}")`, id, edgeKey)
+        break
+      case 'function': {
+        const name = String(node.label).replace(/[^\u4e00-\u9fa5A-Za-z0-9_]/g, '') || `功能_${node.id}`
+        push(`${pad}定义 ${name}():`, id, edgeKey)
+        if (node.detail) push(`${pad}    # ${node.detail}`)
+        const children = out.get(id) ?? []
+        if (!children.length) push(`${pad}    通过`)
+        for (const edge of children) emit(edge.to, depth + 1, edge)
+        return
+      }
+      case 'error': {
+        push(`${pad}尝试:`, id, edgeKey)
+        if (node.detail) push(`${pad}    # ${node.detail}`)
+        const children = out.get(id) ?? []
+        if (!children.length) push(`${pad}    通过`)
+        for (const edge of children) emit(edge.to, depth + 1, edge)
+        return
+      }
+      case 'decision': {
+        push(`${pad}# 判断：${node.label}`, id, edgeKey)
+        const branches = out.get(id) ?? []
+        if (!branches.length) {
+          push(`${pad}通过`)
+          return
+        }
+        branches.forEach((edge, index) => {
+          const label = edge.label || `条件${index + 1}`
+          const last = index === branches.length - 1
+          const keyword = index === 0 ? '如果' : last && !edge.label ? '否则' : '否则如果'
+          const line = push(`${pad}${keyword} ${label}:`, null, keyOf(edge))
+          emit(edge.to, depth + 1, edge)
+          if (lines.length === line) push(`${pad}    通过`)
+        })
+        return
+      }
+      case 'loop': {
+        push(`${pad}# 循环：${node.label}`, id, edgeKey)
+        const branches = out.get(id) ?? []
+        if (!branches.length) {
+          push(`${pad}通过`)
+          return
+        }
+        const bodyEdge = branches.find((edge) => edge.kind === 'loop') ?? branches[0]
+        const restEdge = branches.find((edge) => edge !== bodyEdge)
+        const line = push(`${pad}当 ${bodyEdge.label || '条件'}:`, null, keyOf(bodyEdge))
+        emit(bodyEdge.to, depth + 1, bodyEdge)
+        if (lines.length === line) push(`${pad}    通过`)
+        if (restEdge) emit(restEdge.to, depth, restEdge)
+        return
+      }
+      default: {
+        push(`${pad}# 处理：${node.label}`, id, edgeKey)
+        if (node.detail) push(`${pad}#   ${node.detail}`)
+        push(`${pad}通过`)
+        break
+      }
+    }
+
+    for (const edge of out.get(id) ?? []) emit(edge.to, depth, edge)
+  }
+
+  lines.push(`# 桥语言骨架：${graph?.title || '业务流程'}`)
+  if (graph?.summary) lines.push(`# ${graph.summary}`)
+  lines.push('# 由流程图生成，只表达结构，不要原样交付')
+  lines.push('')
+
+  const starts = nodes.filter((node) => node.kind === 'start')
+  const roots = starts.length ? starts : nodes.slice(0, 1)
+  for (const root of roots) emit(root.id, 0, null)
+  for (const node of nodes) if (!emitted.has(node.id)) emit(node.id, 0, null)
+  if (!nodes.length) lines.push('# （这张图还是空的）')
+
+  return { lines, lineOf, edgeLine }
 }
 
 function diffGraph(base, next) {
   const changes = []
-  const nextIndex = lineIndex(next)
-  const baseIndex = lineIndex(base)
-
   const baseNodes = new Map((base?.nodes ?? []).map((node) => [node.id, node]))
   const nextNodes = new Map((next?.nodes ?? []).map((node) => [node.id, node]))
 
   for (const [id, node] of nextNodes) {
     const before = baseNodes.get(id)
-    const line = nextIndex.nodeLines.get(id)
     if (!before) {
-      changes.push({ kind: 'node-added', line, text: `第 ${line} 行：新增节点 ${id}「${node.label}」` })
+      changes.push({ kind: 'node-added', nodeId: id, text: `新增节点 ${id}「${node.label}」` })
       continue
     }
     const fields = []
@@ -210,13 +340,12 @@ function diffGraph(base, next) {
     if (before.kind !== node.kind) fields.push(`类型 ${KIND_LABEL[before.kind] ?? before.kind}→${KIND_LABEL[node.kind] ?? node.kind}`)
     if ((before.group ?? '') !== (node.group ?? '')) fields.push(`模块「${before.group || '（无）'}」→「${node.group || '（无）'}」`)
     if ((before.detail ?? '') !== (node.detail ?? '')) fields.push('说明已改')
-    if (fields.length) changes.push({ kind: 'node-changed', line, text: `第 ${line} 行：节点 ${id}「${node.label}」${fields.join('，')}` })
+    if (fields.length) changes.push({ kind: 'node-changed', nodeId: id, text: `节点 ${id}「${node.label}」${fields.join('，')}` })
   }
 
   for (const [id, node] of baseNodes) {
     if (nextNodes.has(id)) continue
-    const line = baseIndex.nodeLines.get(id)
-    changes.push({ kind: 'node-removed', line, text: `删除节点 ${id}「${node.label}」（原第 ${line} 行）` })
+    changes.push({ kind: 'node-removed', nodeId: id, text: `删除了节点 ${id}「${node.label}」` })
   }
 
   const keyOf = (edge) => `${edge.from}>${edge.to}`
@@ -225,25 +354,40 @@ function diffGraph(base, next) {
 
   for (const [key, edge] of nextEdges) {
     const before = baseEdges.get(key)
-    const line = nextIndex.edgeLines.get(key)
     if (!before) {
-      changes.push({ kind: 'edge-added', line, text: `第 ${line} 行：新增连线 ${edge.from} → ${edge.to}${edge.label ? `（${edge.label}）` : ''}` })
+      changes.push({ kind: 'edge-added', edgeKey: key, text: `新增连线 ${edge.from} → ${edge.to}${edge.label ? `（${edge.label}）` : ''}` })
       continue
     }
     const fields = []
     if ((before.label ?? '') !== (edge.label ?? '')) fields.push(`条件「${before.label || '（无）'}」→「${edge.label || '（无）'}」`)
     if (before.kind !== edge.kind) fields.push(`连线类型 ${EDGE_LABEL[before.kind] ?? before.kind}→${EDGE_LABEL[edge.kind] ?? edge.kind}`)
-    if (fields.length) changes.push({ kind: 'edge-changed', line, text: `第 ${line} 行：连线 ${edge.from} → ${edge.to} ${fields.join('，')}` })
+    if (fields.length) changes.push({ kind: 'edge-changed', edgeKey: key, text: `连线 ${edge.from} → ${edge.to} ${fields.join('，')}` })
   }
 
   for (const [key, edge] of baseEdges) {
     if (nextEdges.has(key)) continue
-    const line = baseIndex.edgeLines.get(key)
-    changes.push({ kind: 'edge-removed', line, text: `删除连线 ${edge.from} → ${edge.to}（原第 ${line} 行）` })
+    changes.push({ kind: 'edge-removed', edgeKey: key, text: `删除了连线 ${edge.from} → ${edge.to}` })
   }
 
-  changes.sort((a, b) => (a.line ?? 0) - (b.line ?? 0))
   return changes
+}
+
+/** 把改动落到「桥语言骨架」的行号上：删除的用旧骨架，其余用新骨架。 */
+function locateChanges(base, next) {
+  const nextBridge = buildBridge(next)
+  const baseBridge = buildBridge(base ?? { nodes: [], edges: [] })
+  const changes = diffGraph(base, next)
+  for (const change of changes) {
+    const removed = String(change.kind).endsWith('-removed')
+    const source = removed ? baseBridge : nextBridge
+    const line = change.nodeId ? source.lineOf.get(change.nodeId) : source.edgeLine.get(change.edgeKey)
+    if (typeof line === 'number') {
+      change.line = line
+      change.text = `第 ${line} 行：${change.text}`
+    }
+  }
+  changes.sort((a, b) => (a.line ?? Number.MAX_SAFE_INTEGER) - (b.line ?? Number.MAX_SAFE_INTEGER))
+  return { nextBridge, changes }
 }
 
 function rangesOf(changes) {
@@ -271,7 +415,7 @@ export function apply(ctx) {
   const pendingOfFlow = (flow) => {
     const draft = drafts.get(flow.id)
     if (!draft) return null
-    const changes = diffGraph(flow, draft.graph)
+    const { changes } = locateChanges(flow, draft.graph)
     if (!changes.length) return null
     return { count: changes.length, lines: rangesOf(changes) }
   }
@@ -499,10 +643,12 @@ export function apply(ctx) {
     ctx.tools.register({
       name: READ_TOOL_NAME,
       description:
-        '读取本会话的业务流程图（带行号，可能有多张）以及用户在图上的改动。' +
-        '用户发来「改一下流程/按我改的图做/你看一下流程图」这类消息时，先调用它：' +
-        '返回值里有每张图的 id、标题、行数，有改动的那张给出带行号的全文和「变更在第 x–y 行」的清单。' +
-        '只按这些行改动去做，其余部分保持原样；改完再用 flow_bridge（用同一个 title 或 flowId）更新那张图。',
+        '读取本会话的业务流程图以及用户在图上的改动。' +
+        '每张图会按「流程图转桥」的生成器规则铺成**桥语言骨架**（Python 的中文方言：如果/否则如果/否则、当、定义、输出、标记/跳转到），带行号；' +
+        '有改动的那张另给「变更在第 x–y 行」的清单。' +
+        '用户发来「改一下流程/按我改的图做/你看一下流程图」这类消息时先调用它：' +
+        '照骨架的结构实现，只改变更行涉及的节点/连线，其余保持原样；骨架只表达结构，不要原样交付；' +
+        '改完用 flow_bridge（同一个 title 或 flowId）更新那张图。',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       output: {
         schema: {
@@ -542,19 +688,20 @@ export function apply(ctx) {
 
         const entries = charts.map((flow) => {
           const draft = drafts.get(flow.id)
-          const changes = draft ? diffGraph(flow, draft.graph) : []
           const graph = draft?.graph ?? flow
-          const lines = flowLines(graph)
+          const bridge = draft ? locateChanges(flow, draft.graph) : { nextBridge: buildBridge(graph), changes: [] }
+          const changes = bridge.changes
+          const lines = bridge.nextBridge.lines
           return { flow, graph, lines, changes, changedLines: changes.length ? rangesOf(changes) : '' }
         })
 
         const withChanges = entries.filter((entry) => entry.changes.length)
         const changedCharts = withChanges.map((entry) => `《${entry.flow.title}》${entry.changedLines}`).join('、')
 
-        const sections = [`# 本会话共 ${entries.length} 张流程图`]
+        const sections = [`# 本会话共 ${entries.length} 张流程图（骨架是桥语言，Python 的中文方言）`]
         for (const entry of entries) {
           sections.push(
-            `- 《${entry.flow.title}》 ${entry.lines.length} 行${entry.changes.length ? `（${entry.changes.length} 处改动：${entry.changedLines}）` : '（无改动）'}`,
+            `- 《${entry.flow.title}》 骨架 ${entry.lines.length} 行${entry.changes.length ? `（${entry.changes.length} 处改动：${entry.changedLines}）` : '（无改动）'}`,
           )
         }
 
@@ -564,13 +711,23 @@ export function apply(ctx) {
         for (const entry of detailed) {
           if (seen.has(entry.flow.id)) continue
           seen.add(entry.flow.id)
-          sections.push('', `## 流程图：《${entry.flow.title}》（flowId: ${entry.flow.id}，共 ${entry.lines.length} 行）`, '')
+          sections.push(
+            '',
+            `## 流程图：《${entry.flow.title}》（flowId: ${entry.flow.id}，骨架共 ${entry.lines.length} 行）`,
+            '',
+          )
           sections.push(...entry.lines.map((line, index) => `${String(index + 1).padStart(2, '0')} | ${line}`))
           if (entry.changes.length) {
             sections.push('', '### 用户的改动（按行）', ...entry.changes.map((change) => `- ${change.text}`))
             sections.push('', `变更范围：${entry.changedLines} —— 只改这些行涉及的节点/连线，其余保持原样。`)
           }
         }
+
+        sections.push(
+          '',
+          '> 上面的骨架是桥语言（`如果/否则如果/否则`、`当`、`定义`、`输出`、`标记/跳转到` 等），只表达结构，**不要原样交付**；',
+          '> 按它把业务实现成用户要的语言，只有变更行涉及的部分需要改。',
+        )
 
         return {
           hasChanges: withChanges.length > 0,
@@ -600,7 +757,7 @@ export function apply(ctx) {
         '## 业务流程图（flow_bridge / flow_bridge_read）\n' +
         '「流程图」标签展示项目的业务全貌：**一个会话可以有多张图**（主链路一张，后台任务/回调/风控等按业务域各一张），用户还能自己拖动、增删、改字段。\n' +
         '- **图要完整**：每条业务线从入口到落库、到对外响应，判断、异常/补偿、定时任务都要有；不要为了简洁把流程压成几句摘要。一张塞不下就拆成多张，别硬塞。\n' +
-        '- 用户提出「改流程 / 按我改的图做 / 你看一下流程图」这类消息时，**先调用 `flow_bridge_read`**：它返回每张图的行数与「变更在第 x–y 行」的清单；\n' +
+        '- 用户提出「改流程 / 按我改的图做 / 你看一下流程图」这类消息时，**先调用 `flow_bridge_read`**：它把图铺成**桥语言骨架**（Python 中文方言，带行号），并给出「变更在第 x–y 行」；\n' +
         '- 拿到变更后，只围绕这些行涉及的节点/连线做实现，其余业务保持原样，并在回复里点名你改了哪几行；\n' +
         '- 不要忽略用户在图上的改动，也不要把改动当成整张重画——它们是对现有项目的增量修正；\n' +
         '- 完成实现后调用 `flow_bridge` 更新**那张**图（同一个 title 或显式 flowId），需要时再补一张新图；更新会清掉该图的待处理改动；\n' +
